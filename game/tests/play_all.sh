@@ -1,8 +1,10 @@
 #!/bin/sh
-# Plays full games through the real interface, headless, a dozen at a time.
+# Plays full games through the real interface, headless, a dozen at a time, or fewer on a computer with fewer cores:
+# every game has a time limit, and too many at once run into it.
 # Each line: who plays, seed, mini-games, mode, style, plain/contest/resume, story, size (1, 2, 4, 8).
 cd "$(dirname "$0")/.." || exit 1
 G="${GODOT:-../godot/godot}"; T=$(mktemp -d); export G T
+N=$(nproc 2>/dev/null || echo 4); [ "$N" -gt 12 ] && N=12
 cat > "$T/list" <<'L'
 human,human 90 games party story plain life 8
 human,bot 91 games party sprite plain fantasy 8
@@ -48,7 +50,7 @@ human,human,human,human 72 games party sprite contest
 human,bot,human,bot 73 games party hd2d contest
 human,human,human,human 74 games party story contest
 L
-xargs -P 12 -L 1 sh -c 'k=$1; s=$2; shift 2; timeout 280 "$G" --headless --path . -s tests/ui_play.gd -- $k - $s "$@" >"$T/$s" 2>&1 || echo "FAILED $k $s $*" >>"$T/$s"' _ <"$T/list"
+xargs -P "$N" -L 1 sh -c 'k=$1; s=$2; shift 2; timeout 280 "$G" --headless --path . -s tests/ui_play.gd -- $k - $s "$@" >"$T/$s" 2>&1 || echo "FAILED $k $s $*" >>"$T/$s"' _ <"$T/list"
 grep -hE 'DONE|OVERFLOW|FAILED|rror|ERROR|TIMEOUT|at: ' "$T"/[0-9]* | sort | uniq -c
 echo "finished: $(grep -l DONE "$T"/[0-9]* | wc -l) of $(wc -l <"$T/list")"
 rm -r "$T"
