@@ -1,0 +1,11 @@
+#!/bin/sh
+# The repository is public: refuse to push commits that carry a private email address.
+# Turn on once per clone: git config core.hooksPath .githooks
+allowed='(@users[.]noreply[.]github[.]com|^noreply@github[.]com)$'
+bad=$({ git log --branches --tags --format='%h %ae'; git log --branches --tags --format='%h %ce'
+	git for-each-ref refs/tags --format='%(refname:short) %(taggeremail:trim)'; } |
+	awk -v re="$allowed" 'NF == 2 && $2 !~ re { print $1 }' | sort -u)
+[ -z "$bad" ] && exit 0
+echo "Not pushed: these commits or tags use an email that isn't a GitHub noreply address:" >&2
+echo "$bad" >&2
+exit 1

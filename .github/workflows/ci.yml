@@ -1,0 +1,171 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  # Run by hand (Actions > CI > Run workflow) to build the copies without a tag
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: 4.8-stable
+  GODOT_TEMPLATES: 4.8.stable
+  # From SHA512-SUMS.txt of that Godot release. Change these together with the version.
+  GODOT_SHA512: 3b56f9fe8f0ea24c9af9ed820d6f7897664aef4aa0fba5fa8cfc2ed6022782bba1a7a1ca69b940e680b0e942b3e154c651db1609c9eb9c96f31f2fad8352193b
+  TEMPLATES_SHA512: 1a9f118018565249d83751c9278940b08c1c00bf5c02951a55741a122cefed497fe7178832ec3818b3887f7adab03b0e4f07b0526080325292d2a08679f7e307
+
+jobs:
+  # The repository is public: every commit and tag must use a GitHub noreply address (AGENTS.md).
+  # This also catches merges made on github.com while the account's email is public.
+  identity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Check commit and tag emails
+        run: |
+          allowed='(@users[.]noreply[.]github[.]com|^noreply@github[.]com)$'
+          bad=$( { git log --all --format='%h %ae'; git log --all --format='%h %ce';
+                   git for-each-ref refs/tags --format='%(refname:short) %(taggeremail:trim)'; } |
+                 awk -v re="$allowed" 'NF == 2 && $2 !~ re { print $1 }' | sort -u)
+          if [ -n "$bad" ]; then
+            # Only the commits and tags are listed, not the addresses themselves
+            echo "::error::Commits or tags with a non-noreply email (they publish a private address):"
+            printf '%s\n' "$bad"
+            exit 1
+          fi
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: scripts, menus and controller
+            run: |
+              sh tests/check.sh
+              sh tests/play_hub.sh | tee /tmp/hub
+              test "$(grep -c 'hub: all good' /tmp/hub)" = 3
+              for t in "extras.gd -- book" "extras.gd -- talk" "extras.gd -- tips"; do $GODOT --headless --path . -s tests/$t /tmp/extras | tee -a /tmp/extra; done
+              test "$(grep -c 'all good' /tmp/extra)" = 3
+              for t in pad net; do $GODOT --headless --path . -s tests/$t.gd | tee /tmp/$t; grep -q 'all good' /tmp/$t; done
+          - name: whole games
+            run: |
+              sh tests/play_all.sh | tee /tmp/all
+              grep -q 'finished: 43 of 43' /tmp/all
+          - name: online games
+            run: |
+              sh tests/play_online.sh | tee /tmp/online
+              test "$(grep -c 'different: none' /tmp/online)" = 12
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get Godot
+        run: |
+          curl -fsSL -o godot.zip "https://github.com/godotengine/godot/releases/download/$GODOT_VERSION/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          echo "$GODOT_SHA512  godot.zip" | sha512sum -c
+          mkdir -p godot && unzip -q godot.zip -d godot && mv godot/Godot_v* godot/godot
+          echo "GODOT=$PWD/godot/godot" >> "$GITHUB_ENV"
+          godot/godot --headless --path game --import
+      - name: Test
+        working-directory: game
+        shell: bash
+        run: ${{ matrix.run }}
+
+  # Copies for every system, only for version tags (git tag v1.3 && git push --tags) or by hand.
+  # Android needs the signing key: secrets ANDROID_KEYSTORE (the file in base64) and
+  # ANDROID_KEYSTORE_PASSWORD. Without them it is left out.
+  build:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: [identity, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get Godot and its export templates
+        run: |
+          base="https://github.com/godotengine/godot/releases/download/$GODOT_VERSION/Godot_v${GODOT_VERSION}"
+          curl -fsSL -o godot.zip "${base}_linux.x86_64.zip"
+          curl -fsSL -o templates.zip "${base}_export_templates.tpz"
+          printf '%s  godot.zip\n%s  templates.zip\n' "$GODOT_SHA512" "$TEMPLATES_SHA512" | sha512sum -c
+          mkdir -p godot && unzip -q godot.zip -d godot && mv godot/Godot_v* godot/godot
+          mkdir -p ~/.local/share/godot/export_templates
+          unzip -q templates.zip -d /tmp/t && mv /tmp/t/templates ~/.local/share/godot/export_templates/$GODOT_TEMPLATES
+          rm templates.zip
+          godot/godot --headless --path game --import
+      - name: Windows, Linux and Mac
+        run: |
+          mkdir -p builds/windows builds/linux builds/mac
+          cd game
+          ../godot/godot --headless --path . --export-release Windows ../builds/windows/Tabletop-Town.exe
+          ../godot/godot --headless --path . --export-release Linux ../builds/linux/Tabletop-Town.x86_64
+          ../godot/godot --headless --path . --export-release Mac ../builds/mac/Tabletop-Town-mac.zip
+          cd ../builds
+          timeout 60 linux/Tabletop-Town.x86_64 --headless --quit-after 100
+          # A tarball keeps the Linux copy's executable bit
+          tar -czf Tabletop-Town-linux.tar.gz -C linux Tabletop-Town.x86_64
+      - uses: actions/setup-java@v5
+        if: env.ANDROID_KEYSTORE != ''
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Android
+        if: env.ANDROID_KEYSTORE != ''
+        env:
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: scenicroute
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export GODOT_ANDROID_KEYSTORE_RELEASE_PATH="$RUNNER_TEMP/release.keystore"
+          echo "$ANDROID_KEYSTORE" | base64 -d > "$GODOT_ANDROID_KEYSTORE_RELEASE_PATH"
+          mkdir -p ~/.config/godot builds/android
+          printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\nexport/android/java_sdk_path = "%s"\nexport/android/android_sdk_path = "%s"\n' "$JAVA_HOME" "$ANDROID_HOME" > ~/.config/godot/editor_settings-4.8.tres
+          cd game && ../godot/godot --headless --path . --export-release Android ../builds/android/Tabletop-Town.apk
+          rm "$GODOT_ANDROID_KEYSTORE_RELEASE_PATH"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tabletop-town
+          if-no-files-found: error
+          path: |
+            builds/windows/*.exe
+            builds/mac/*.zip
+            builds/*.tar.gz
+            builds/android/*.apk
+
+  # A GitHub release for each v* tag. The notes come from .github/release-notes/<tag>.md if it exists.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mapfile -t files < <(find dist -type f | sort)
+          notes=".github/release-notes/$TAG.md"
+          if [ -f "$notes" ]; then
+            gh release create "$TAG" "${files[@]}" --title "Tabletop Town $TAG" --notes-file "$notes"
+          else
+            gh release create "$TAG" "${files[@]}" --title "Tabletop Town $TAG" --generate-notes
+          fi

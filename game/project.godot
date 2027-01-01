@@ -1,0 +1,37 @@
+config_version=5
+
+[application]
+
+config/name="Tabletop Town"
+run/main_scene="res://hub.tscn"
+config/features=PackedStringArray("4.8")
+boot_splash/bg_color=Color(0.10, 0.12, 0.22, 1)
+boot_splash/show_image=false
+config/icon="res://icon.svg"
+
+[display]
+
+window/size/viewport_width=1600
+window/size/viewport_height=900
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/handheld/orientation=4
+
+[audio]
+
+general/text_to_speech=true
+
+[input_devices]
+
+pointing/emulate_mouse_from_touch=true
+
+[rendering]
+
+textures/vram_compression/import_etc2_astc=true
+
+renderer/rendering_method="forward_plus"
+renderer/rendering_method.mobile="gl_compatibility"
+lights_and_shadows/directional_shadow/size=8192
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=4
+anti_aliasing/quality/screen_space_aa=0
+camera/depth_of_field/depth_of_field_bokeh_quality=2

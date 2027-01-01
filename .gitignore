@@ -1,0 +1,22 @@
+# Godot itself and everything it makes
+/godot/
+/builds/
+.godot/
+*.apk
+*.idsig
+
+# Signing keys never belong in the repository
+*.keystore
+*.pass
+*.jks
+
+*.log
+*.local
+.DS_Store
+.idea/
+.vscode/
+
+# Private notes and plans (never committed: the repository is public)
+CLAUDE.local.md
+CLAUDE.md
+PLAN.md
